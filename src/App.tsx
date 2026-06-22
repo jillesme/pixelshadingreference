@@ -1,0 +1,555 @@
+import { useEffect, useRef, useState } from 'react'
+import './App.css'
+
+const CANVAS_SIZE = 112
+const TONES = ['#000000', '#404040', '#7f7f7f', '#bfbfbf', '#ffffff'] as const
+
+const SHAPES = [
+  { id: 'cube', label: 'Cube' },
+  { id: 'sphere', label: 'Sphere' },
+  { id: 'cylinder', label: 'Cylinder' },
+  { id: 'cone', label: 'Cone' },
+  { id: 'pyramid', label: 'Pyramid' },
+] as const
+
+type ShapeId = (typeof SHAPES)[number]['id']
+
+type Vec3 = {
+  x: number
+  y: number
+  z: number
+}
+
+type LightSettings = {
+  x: number
+  y: number
+  depth: number
+}
+
+type SurfaceSample = {
+  normal: Vec3
+  face: string
+}
+
+type Point = [number, number]
+
+type PolygonFace = {
+  face: string
+  normal: Vec3
+  points: Point[]
+}
+
+const CUBE_FACES: PolygonFace[] = [
+  {
+    face: 'cube-top',
+    normal: normalize({ x: 0, y: 0.84, z: 0.54 }),
+    points: [
+      [56, 20],
+      [84, 36],
+      [56, 52],
+      [28, 36],
+    ],
+  },
+  {
+    face: 'cube-left',
+    normal: normalize({ x: -0.78, y: -0.05, z: 0.62 }),
+    points: [
+      [28, 36],
+      [56, 52],
+      [56, 84],
+      [28, 68],
+    ],
+  },
+  {
+    face: 'cube-right',
+    normal: normalize({ x: 0.78, y: -0.05, z: 0.62 }),
+    points: [
+      [84, 36],
+      [56, 52],
+      [56, 84],
+      [84, 68],
+    ],
+  },
+]
+
+const PYRAMID_FACES: PolygonFace[] = [
+  {
+    face: 'pyramid-left',
+    normal: normalize({ x: -0.64, y: 0.24, z: 0.73 }),
+    points: [
+      [56, 18],
+      [24, 66],
+      [56, 84],
+    ],
+  },
+  {
+    face: 'pyramid-right',
+    normal: normalize({ x: 0.64, y: 0.24, z: 0.73 }),
+    points: [
+      [56, 18],
+      [56, 84],
+      [88, 66],
+    ],
+  },
+]
+
+function App() {
+  const canvasRef = useRef<HTMLCanvasElement>(null)
+  const [shape, setShape] = useState<ShapeId>('cube')
+  const [light, setLight] = useState<LightSettings>({
+    x: -0.55,
+    y: 0.62,
+    depth: 0.82,
+  })
+  const [showShadow, setShowShadow] = useState(true)
+  const { x: lightX, y: lightY, depth: lightDepth } = light
+
+  useEffect(() => {
+    const canvas = canvasRef.current
+    if (!canvas) return
+
+    renderPixelReference(
+      canvas,
+      shape,
+      makeLightVector({ x: lightX, y: lightY, depth: lightDepth }),
+      showShadow,
+    )
+  }, [shape, lightX, lightY, lightDepth, showShadow])
+
+  function updateLightPosition(nextLight: Partial<LightSettings>) {
+    setLight((currentLight) => {
+      const updatedLight = {
+        ...currentLight,
+        ...nextLight,
+      }
+
+      if (
+        updatedLight.x === currentLight.x &&
+        updatedLight.y === currentLight.y &&
+        updatedLight.depth === currentLight.depth
+      ) {
+        return currentLight
+      }
+
+      return updatedLight
+    })
+  }
+
+  function updateLightFromPointer(event: React.PointerEvent<HTMLDivElement>) {
+    const bounds = event.currentTarget.getBoundingClientRect()
+    const nextX = ((event.clientX - bounds.left) / bounds.width) * 2 - 1
+    const nextY = 1 - ((event.clientY - bounds.top) / bounds.height) * 2
+
+    updateLightPosition({
+      x: clamp(nextX, -1, 1),
+      y: clamp(nextY, -1, 1),
+    })
+  }
+
+  return (
+    <main className="app-shell">
+      <section className="workbench" aria-label="Pixel shading reference">
+        <div className="stage-panel">
+          <div className="stage-header">
+            <div>
+              <p className="eyebrow">Five-tone study</p>
+              <h1>Pixel Shading Reference</h1>
+            </div>
+            <div className="active-shape">{SHAPES.find((item) => item.id === shape)?.label}</div>
+          </div>
+
+          <div className="canvas-frame">
+            <canvas
+              ref={canvasRef}
+              width={CANVAS_SIZE}
+              height={CANVAS_SIZE}
+              aria-label={`${shape} rendered with five pixel-art tones`}
+            />
+          </div>
+        </div>
+
+        <aside className="controls-panel" aria-label="Reference controls">
+          <section className="control-section" aria-labelledby="shape-heading">
+            <h2 id="shape-heading">Shape</h2>
+            <div className="shape-tabs" role="tablist" aria-label="Shape">
+              {SHAPES.map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  className={item.id === shape ? 'shape-tab active' : 'shape-tab'}
+                  onClick={() => setShape(item.id)}
+                  role="tab"
+                  aria-selected={item.id === shape}
+                >
+                  {item.label}
+                </button>
+              ))}
+            </div>
+          </section>
+
+          <section className="control-section" aria-labelledby="light-heading">
+            <h2 id="light-heading">Light</h2>
+            <div
+              className="light-pad"
+              onPointerDown={(event) => {
+                event.currentTarget.setPointerCapture(event.pointerId)
+                updateLightFromPointer(event)
+              }}
+              onPointerMove={(event) => {
+                if (event.buttons !== 1) return
+                updateLightFromPointer(event)
+              }}
+            >
+              <div className="light-axis horizontal" />
+              <div className="light-axis vertical" />
+              <div
+                className="light-handle"
+                style={{
+                  left: `${((light.x + 1) / 2) * 100}%`,
+                  top: `${((1 - light.y) / 2) * 100}%`,
+                }}
+              />
+            </div>
+
+            <label className="range-control">
+              <span>Horizontal</span>
+              <input
+                type="range"
+                min="-1"
+                max="1"
+                step="0.01"
+                value={light.x}
+                onChange={(event) => updateLightPosition({ x: Number(event.target.value) })}
+              />
+            </label>
+
+            <label className="range-control">
+              <span>Vertical</span>
+              <input
+                type="range"
+                min="-1"
+                max="1"
+                step="0.01"
+                value={light.y}
+                onChange={(event) => updateLightPosition({ y: Number(event.target.value) })}
+              />
+            </label>
+
+            <label className="range-control">
+              <span>Front</span>
+              <input
+                type="range"
+                min="0.2"
+                max="1.3"
+                step="0.01"
+                value={light.depth}
+                onChange={(event) => updateLightPosition({ depth: Number(event.target.value) })}
+              />
+            </label>
+          </section>
+
+          <section className="control-section compact" aria-labelledby="shadow-heading">
+            <h2 id="shadow-heading">Shadow</h2>
+            <label className="toggle-control">
+              <input
+                type="checkbox"
+                checked={showShadow}
+                onChange={(event) => setShowShadow(event.target.checked)}
+              />
+              <span>Cast shadow</span>
+            </label>
+          </section>
+
+          <section className="control-section compact" aria-labelledby="tones-heading">
+            <h2 id="tones-heading">Tones</h2>
+            <div className="tone-ramp" aria-label="Tone ramp from white to black">
+              {[...TONES].reverse().map((tone) => (
+                <span
+                  key={tone}
+                  className="tone-swatch"
+                  style={{ backgroundColor: tone }}
+                  title={tone}
+                />
+              ))}
+            </div>
+          </section>
+        </aside>
+      </section>
+    </main>
+  )
+}
+
+function renderPixelReference(
+  canvas: HTMLCanvasElement,
+  shape: ShapeId,
+  lightVector: Vec3,
+  showShadow: boolean,
+) {
+  const context = canvas.getContext('2d')
+  if (!context) return
+
+  const samples: (SurfaceSample | null)[] = []
+
+  for (let y = 0; y < CANVAS_SIZE; y += 1) {
+    for (let x = 0; x < CANVAS_SIZE; x += 1) {
+      samples[y * CANVAS_SIZE + x] = sampleShape(shape, x, y)
+    }
+  }
+
+  context.imageSmoothingEnabled = false
+  context.clearRect(0, 0, CANVAS_SIZE, CANVAS_SIZE)
+  context.fillStyle = '#dfe9e4'
+  context.fillRect(0, 0, CANVAS_SIZE, CANVAS_SIZE)
+  context.fillStyle = '#cbd9d3'
+  context.fillRect(0, 84, CANVAS_SIZE, 2)
+
+  if (showShadow) {
+    drawShadow(context, shape, lightVector)
+  }
+
+  for (let y = 0; y < CANVAS_SIZE; y += 1) {
+    for (let x = 0; x < CANVAS_SIZE; x += 1) {
+      const sample = samples[y * CANVAS_SIZE + x]
+      if (!sample) continue
+
+      const toneIndex = getToneIndex(sample.normal, lightVector)
+      context.fillStyle = isOutlinePixel(samples, x, y) ? TONES[0] : TONES[toneIndex]
+      context.fillRect(x, y, 1, 1)
+    }
+  }
+}
+
+function sampleShape(shape: ShapeId, x: number, y: number): SurfaceSample | null {
+  switch (shape) {
+    case 'cube':
+      return samplePolygonFaces(CUBE_FACES, x, y)
+    case 'sphere':
+      return sampleSphere(x, y)
+    case 'cylinder':
+      return sampleCylinder(x, y)
+    case 'cone':
+      return sampleCone(x, y)
+    case 'pyramid':
+      return samplePolygonFaces(PYRAMID_FACES, x, y)
+    default:
+      return null
+  }
+}
+
+function sampleSphere(x: number, y: number): SurfaceSample | null {
+  const radius = 32
+  const dx = (x + 0.5 - 56) / radius
+  const dy = (48 - (y + 0.5)) / radius
+  const distance = dx * dx + dy * dy
+
+  if (distance > 1) return null
+
+  return {
+    face: 'sphere',
+    normal: normalize({
+      x: dx,
+      y: dy,
+      z: Math.sqrt(1 - distance),
+    }),
+  }
+}
+
+function sampleCylinder(x: number, y: number): SurfaceSample | null {
+  const centerX = 56
+  const topY = 30
+  const bottomY = 72
+  const radiusX = 28
+  const radiusY = 10
+  const dx = x + 0.5 - centerX
+  const topEllipse = (dx / radiusX) ** 2 + ((y + 0.5 - topY) / radiusY) ** 2
+  const bottomEllipse = (dx / radiusX) ** 2 + ((y + 0.5 - bottomY) / radiusY) ** 2
+
+  if (topEllipse <= 1) {
+    return {
+      face: 'cylinder-top',
+      normal: normalize({ x: 0, y: 0.7, z: 0.72 }),
+    }
+  }
+
+  if (Math.abs(dx) <= radiusX && y + 0.5 >= topY && y + 0.5 <= bottomY) {
+    const sideX = dx / radiusX
+    return {
+      face: 'cylinder-side',
+      normal: normalize({
+        x: sideX,
+        y: 0,
+        z: Math.sqrt(Math.max(0, 1 - sideX * sideX)),
+      }),
+    }
+  }
+
+  if (bottomEllipse <= 1 && y + 0.5 > bottomY) {
+    const sideX = dx / radiusX
+    return {
+      face: 'cylinder-bottom',
+      normal: normalize({
+        x: sideX,
+        y: -0.12,
+        z: Math.sqrt(Math.max(0, 1 - sideX * sideX)),
+      }),
+    }
+  }
+
+  return null
+}
+
+function sampleCone(x: number, y: number): SurfaceSample | null {
+  const apexY = 18
+  const baseY = 78
+  const centerX = 56
+  const radiusX = 31
+  const radiusY = 9
+  const py = y + 0.5
+  const dx = x + 0.5 - centerX
+
+  if (py >= apexY && py <= baseY) {
+    const progress = (py - apexY) / (baseY - apexY)
+    const width = Math.max(1, radiusX * progress)
+
+    if (Math.abs(dx) <= width) {
+      const sideX = dx / width
+      return {
+        face: 'cone-side',
+        normal: normalize({
+          x: sideX * 0.86,
+          y: 0.33,
+          z: Math.sqrt(Math.max(0, 1 - sideX * sideX)) * 0.86,
+        }),
+      }
+    }
+  }
+
+  const baseEllipse = (dx / radiusX) ** 2 + ((py - baseY) / radiusY) ** 2
+  if (baseEllipse <= 1 && py > baseY) {
+    const sideX = dx / radiusX
+    return {
+      face: 'cone-base',
+      normal: normalize({
+        x: sideX * 0.8,
+        y: -0.18,
+        z: Math.sqrt(Math.max(0, 1 - sideX * sideX)),
+      }),
+    }
+  }
+
+  return null
+}
+
+function samplePolygonFaces(faces: PolygonFace[], x: number, y: number): SurfaceSample | null {
+  for (const face of faces) {
+    if (pointInPolygon(x + 0.5, y + 0.5, face.points)) {
+      return {
+        face: face.face,
+        normal: face.normal,
+      }
+    }
+  }
+
+  return null
+}
+
+function pointInPolygon(x: number, y: number, points: Point[]) {
+  let inside = false
+
+  for (
+    let index = 0, previousIndex = points.length - 1;
+    index < points.length;
+    previousIndex = index, index += 1
+  ) {
+    const [currentX, currentY] = points[index]
+    const [previousX, previousY] = points[previousIndex]
+    const intersects =
+      currentY > y !== previousY > y &&
+      x < ((previousX - currentX) * (y - currentY)) / (previousY - currentY) + currentX
+
+    if (intersects) inside = !inside
+  }
+
+  return inside
+}
+
+function drawShadow(context: CanvasRenderingContext2D, shape: ShapeId, lightVector: Vec3) {
+  const shadowSizes: Record<ShapeId, { radiusX: number; radiusY: number; centerY: number }> = {
+    cube: { radiusX: 34, radiusY: 8, centerY: 88 },
+    sphere: { radiusX: 30, radiusY: 8, centerY: 84 },
+    cylinder: { radiusX: 34, radiusY: 8, centerY: 86 },
+    cone: { radiusX: 34, radiusY: 7, centerY: 87 },
+    pyramid: { radiusX: 36, radiusY: 8, centerY: 88 },
+  }
+  const { radiusX, radiusY, centerY } = shadowSizes[shape]
+  const centerX = 56 - lightVector.x * 12
+  const shadowCenterY = centerY + lightVector.y * 8
+
+  for (let y = 0; y < CANVAS_SIZE; y += 1) {
+    for (let x = 0; x < CANVAS_SIZE; x += 1) {
+      const dx = (x + 0.5 - centerX) / radiusX
+      const dy = (y + 0.5 - shadowCenterY) / radiusY
+      const distance = dx * dx + dy * dy
+
+      if (distance > 1) continue
+      if (distance > 0.72 && (x + y) % 2 === 0) continue
+
+      context.fillStyle = distance > 0.52 ? TONES[3] : TONES[2]
+      context.fillRect(x, y, 1, 1)
+    }
+  }
+}
+
+function getToneIndex(normal: Vec3, lightVector: Vec3) {
+  const ambient = 0.08
+  const diffuse = Math.max(0, dot(normal, lightVector))
+  const brightness = clamp(ambient + diffuse * 0.92, 0, 1)
+
+  return Math.round(brightness * (TONES.length - 1))
+}
+
+function isOutlinePixel(samples: (SurfaceSample | null)[], x: number, y: number) {
+  const offsets = [
+    [1, 0],
+    [-1, 0],
+    [0, 1],
+    [0, -1],
+  ]
+
+  return offsets.some(([offsetX, offsetY]) => {
+    const nextX = x + offsetX
+    const nextY = y + offsetY
+
+    if (nextX < 0 || nextX >= CANVAS_SIZE || nextY < 0 || nextY >= CANVAS_SIZE) return true
+
+    return samples[nextY * CANVAS_SIZE + nextX] === null
+  })
+}
+
+function makeLightVector(light: LightSettings) {
+  return normalize({
+    x: light.x,
+    y: light.y,
+    z: light.depth,
+  })
+}
+
+function normalize(vector: Vec3): Vec3 {
+  const length = Math.hypot(vector.x, vector.y, vector.z) || 1
+
+  return {
+    x: vector.x / length,
+    y: vector.y / length,
+    z: vector.z / length,
+  }
+}
+
+function dot(left: Vec3, right: Vec3) {
+  return left.x * right.x + left.y * right.y + left.z * right.z
+}
+
+function clamp(value: number, min: number, max: number) {
+  return Math.min(max, Math.max(min, value))
+}
+
+export default App
