@@ -312,7 +312,7 @@ function renderPixelReference(
       const sample = samples[y * CANVAS_SIZE + x]
       if (!sample) continue
 
-      const toneIndex = getToneIndex(sample.normal, lightVector)
+      const toneIndex = getShapeToneIndex(shape, sample, lightVector)
       context.fillStyle =
         isOutlinePixel(samples, x, y) || isConstructionEdgePixel(shape, samples, x, y)
           ? TONES[0]
@@ -405,10 +405,10 @@ function sampleCylinder(x: number, y: number): SurfaceSample | null {
 
 function sampleCone(x: number, y: number): SurfaceSample | null {
   const apexY = 18
-  const baseY = 78
+  const baseY = 76
   const centerX = 56
-  const radiusX = 31
-  const radiusY = 9
+  const radiusX = 29
+  const radiusY = 8
   const py = y + 0.5
   const dx = x + 0.5 - centerX
 
@@ -420,11 +420,7 @@ function sampleCone(x: number, y: number): SurfaceSample | null {
       const sideX = dx / width
       return {
         face: 'cone-side',
-        normal: normalize({
-          x: sideX * 0.86,
-          y: 0.33,
-          z: Math.sqrt(Math.max(0, 1 - sideX * sideX)) * 0.86,
-        }),
+        normal: getConeSideNormal(sideX),
       }
     }
   }
@@ -433,16 +429,20 @@ function sampleCone(x: number, y: number): SurfaceSample | null {
   if (baseEllipse <= 1 && py > baseY) {
     const sideX = dx / radiusX
     return {
-      face: 'cone-base',
-      normal: normalize({
-        x: sideX * 0.8,
-        y: -0.18,
-        z: Math.sqrt(Math.max(0, 1 - sideX * sideX)),
-      }),
+      face: 'cone-side',
+      normal: getConeSideNormal(sideX),
     }
   }
 
   return null
+}
+
+function getConeSideNormal(sideX: number): Vec3 {
+  return normalize({
+    x: sideX * 0.9,
+    y: 0.18,
+    z: Math.sqrt(Math.max(0, 1 - sideX * sideX)) * 0.82,
+  })
 }
 
 function samplePolygonFaces(faces: PolygonFace[], x: number, y: number): SurfaceSample | null {
@@ -513,7 +513,7 @@ function drawShapeConstructionLines(context: CanvasRenderingContext2D, shape: Sh
       drawPixelEllipse(context, 56, 30, 28, 10)
       break
     case 'cone':
-      drawPixelArc(context, 56, 78, 31, 9, 0, Math.PI)
+      drawPixelArc(context, 56, 76, 29, 8, 0, Math.PI)
       break
     default:
       break
@@ -588,12 +588,54 @@ function drawPixelArc(
   }
 }
 
+function getShapeToneIndex(shape: ShapeId, sample: SurfaceSample, lightVector: Vec3) {
+  if (shape === 'cylinder') {
+    return getCylinderToneIndex(sample, lightVector)
+  }
+
+  if (shape === 'cone') {
+    return getConeToneIndex(sample.normal, lightVector)
+  }
+
+  return getToneIndex(sample.normal, lightVector)
+}
+
 function getToneIndex(normal: Vec3, lightVector: Vec3) {
   const ambient = 0.08
   const diffuse = Math.max(0, dot(normal, lightVector))
   const brightness = clamp(ambient + diffuse * 0.92, 0, 1)
 
   return Math.round(brightness * (TONES.length - 1))
+}
+
+function getConeToneIndex(normal: Vec3, lightVector: Vec3) {
+  const diffuse = Math.max(0, dot(normal, lightVector))
+
+  if (diffuse > 0.95) return 4
+  if (diffuse > 0.68) return 3
+  if (diffuse > 0.42) return 2
+  if (diffuse > 0.18) return 1
+
+  return 0
+}
+
+function getCylinderToneIndex(sample: SurfaceSample, lightVector: Vec3) {
+  const diffuse = Math.max(0, dot(sample.normal, lightVector))
+
+  if (sample.face === 'cylinder-top') {
+    if (diffuse > 0.88) return 3
+    if (diffuse > 0.52) return 2
+    if (diffuse > 0.22) return 1
+
+    return 0
+  }
+
+  if (diffuse > 0.96) return 4
+  if (diffuse > 0.78) return 3
+  if (diffuse > 0.52) return 2
+  if (diffuse > 0.24) return 1
+
+  return 0
 }
 
 function isOutlinePixel(samples: (SurfaceSample | null)[], x: number, y: number) {
