@@ -74,7 +74,7 @@ h2 {
   display: grid;
   place-items: center;
   min-height: 0;
-  padding: 28px;
+  padding: clamp(16px, 4vw, 28px);
   background:
     linear-gradient(90deg, rgba(31, 35, 38, 0.05) 1px, transparent 1px),
     linear-gradient(rgba(31, 35, 38, 0.05) 1px, transparent 1px),
@@ -83,8 +83,9 @@ h2 {
 }
 
 .canvas-frame canvas {
-  width: min(68svmin, 560px);
-  height: min(68svmin, 560px);
+  width: min(100%, 512px);
+  height: auto;
+  aspect-ratio: 1;
   max-width: 100%;
   border: 2px solid var(--ink);
   background: #dfe9e4;
@@ -203,21 +204,6 @@ h2 {
   accent-color: var(--accent);
 }
 
-.toggle-control {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  color: var(--text);
-  font-size: 15px;
-  font-weight: 650;
-}
-
-.toggle-control input {
-  width: 18px;
-  height: 18px;
-  accent-color: var(--accent);
-}
-
 .tone-ramp {
   display: grid;
   grid-template-columns: repeat(5, minmax(0, 1fr));
@@ -264,12 +250,12 @@ h2 {
   }
 
   .canvas-frame {
-    padding: 20px;
+    padding: 14px;
   }
 
   .canvas-frame canvas {
-    width: min(82svw, 420px);
-    height: min(82svw, 420px);
+    width: min(100%, 256px);
+    height: auto;
     box-shadow: 8px 8px 0 var(--shadow-pixel);
   }
 

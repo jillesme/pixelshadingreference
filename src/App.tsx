@@ -2,15 +2,19 @@ import { useEffect, useRef, useState } from 'react'
 import * as THREE from 'three'
 import './App.css'
 
-const CANVAS_SIZE = 112
+const CANVAS_SIZE = 64
+const CAMERA_SIZE = 2.5
+const CUBE_SIZE = 1.25
+const PYRAMID_HEIGHT = 1.38
+const PYRAMID_HALF_SIZE = 0.79
 const TONES = ['#000000', '#404040', '#7f7f7f', '#bfbfbf', '#ffffff'] as const
 
 const SHAPES = [
-  { id: 'cube', label: 'Cube' },
-  { id: 'sphere', label: 'Sphere' },
-  { id: 'cylinder', label: 'Cylinder' },
-  { id: 'cone', label: 'Cone' },
-  { id: 'pyramid', label: 'Pyramid' },
+  { id: 'cube', label: 'Cube', background: '#c5a3b7' },
+  { id: 'sphere', label: 'Sphere', background: '#bbb0c2' },
+  { id: 'cylinder', label: 'Cylinder', background: '#ada1c9' },
+  { id: 'cone', label: 'Cone', background: '#a6bbca' },
+  { id: 'pyramid', label: 'Pyramid', background: '#c6cca5' },
 ] as const
 
 type ShapeId = (typeof SHAPES)[number]['id']
@@ -23,10 +27,10 @@ type LightSettings = {
 
 type ThreeRuntime = {
   camera: THREE.OrthographicCamera
-  directionalLight: THREE.DirectionalLight
+  outputContext: CanvasRenderingContext2D
+  pixelBuffer: Uint8Array
   renderer: THREE.WebGLRenderer
   scene: THREE.Scene
-  shadowPlane: THREE.Mesh<THREE.PlaneGeometry, THREE.ShadowMaterial>
   shapeGroup: THREE.Group | null
   shapeId: ShapeId | null
 }
@@ -40,7 +44,6 @@ function App() {
     y: 0.62,
     depth: 0.82,
   })
-  const [showShadow, setShowShadow] = useState(true)
   const { x: lightX, y: lightY, depth: lightDepth } = light
 
   useEffect(() => {
@@ -60,8 +63,8 @@ function App() {
     const runtime = runtimeRef.current
     if (!runtime) return
 
-    renderThreeReference(runtime, shape, { x: lightX, y: lightY, depth: lightDepth }, showShadow)
-  }, [shape, lightX, lightY, lightDepth, showShadow])
+    renderThreeReference(runtime, shape, { x: lightX, y: lightY, depth: lightDepth })
+  }, [shape, lightX, lightY, lightDepth])
 
   function updateLightPosition(nextLight: Partial<LightSettings>) {
     setLight((currentLight) => {
@@ -195,18 +198,6 @@ function App() {
             </label>
           </section>
 
-          <section className="control-section compact" aria-labelledby="shadow-heading">
-            <h2 id="shadow-heading">Shadow</h2>
-            <label className="toggle-control">
-              <input
-                type="checkbox"
-                checked={showShadow}
-                onChange={(event) => setShowShadow(event.target.checked)}
-              />
-              <span>Cast shadow</span>
-            </label>
-          </section>
-
           <section className="control-section compact" aria-labelledby="tones-heading">
             <h2 id="tones-heading">Tones</h2>
             <div className="tone-ramp" aria-label="Tone ramp from white to black">
@@ -227,57 +218,44 @@ function App() {
 }
 
 function createThreeRuntime(canvas: HTMLCanvasElement): ThreeRuntime {
-  const scene = new THREE.Scene()
-  scene.background = new THREE.Color('#dfe9e4')
+  const outputContext = canvas.getContext('2d')
+  if (!outputContext) {
+    throw new Error('Could not create 2D canvas context')
+  }
+  outputContext.imageSmoothingEnabled = false
 
-  const camera = new THREE.OrthographicCamera(-2.35, 2.35, 2.35, -2.35, 0.1, 100)
+  const scene = new THREE.Scene()
+  scene.background = new THREE.Color(getShapeBackground('cube'))
+
+  const camera = new THREE.OrthographicCamera(
+    -CAMERA_SIZE / 2,
+    CAMERA_SIZE / 2,
+    CAMERA_SIZE / 2,
+    -CAMERA_SIZE / 2,
+    0.1,
+    100,
+  )
   camera.position.set(0, 2.15, 4.65)
   camera.lookAt(0, 0, 0)
 
+  const renderCanvas = document.createElement('canvas')
   const renderer = new THREE.WebGLRenderer({
     alpha: false,
     antialias: false,
-    canvas,
+    canvas: renderCanvas,
     powerPreference: 'high-performance',
   })
-  renderer.setClearColor('#dfe9e4', 1)
+  renderer.setClearColor(getShapeBackground('cube'), 1)
   renderer.setPixelRatio(1)
   renderer.setSize(CANVAS_SIZE, CANVAS_SIZE, false)
   renderer.outputColorSpace = THREE.SRGBColorSpace
-  renderer.shadowMap.enabled = true
-  renderer.shadowMap.type = THREE.PCFSoftShadowMap
-
-  const directionalLight = new THREE.DirectionalLight('#ffffff', 3.5)
-  directionalLight.castShadow = true
-  directionalLight.shadow.mapSize.set(512, 512)
-  directionalLight.shadow.camera.left = -4
-  directionalLight.shadow.camera.right = 4
-  directionalLight.shadow.camera.top = 4
-  directionalLight.shadow.camera.bottom = -4
-  directionalLight.shadow.camera.near = 0.1
-  directionalLight.shadow.camera.far = 10
-  directionalLight.shadow.bias = -0.001
-  directionalLight.target.position.set(0, 0, 0)
-
-  const shadowPlane = new THREE.Mesh(
-    new THREE.PlaneGeometry(8, 8),
-    new THREE.ShadowMaterial({
-      color: '#000000',
-      opacity: 0.24,
-    }),
-  )
-  shadowPlane.position.y = -0.78
-  shadowPlane.rotation.x = -Math.PI / 2
-  shadowPlane.receiveShadow = true
-
-  scene.add(directionalLight, directionalLight.target, shadowPlane)
 
   return {
     camera,
-    directionalLight,
+    outputContext,
+    pixelBuffer: new Uint8Array(CANVAS_SIZE * CANVAS_SIZE * 4),
     renderer,
     scene,
-    shadowPlane,
     shapeGroup: null,
     shapeId: null,
   }
@@ -287,7 +265,6 @@ function renderThreeReference(
   runtime: ThreeRuntime,
   shape: ShapeId,
   light: LightSettings,
-  showShadow: boolean,
 ) {
   if (runtime.shapeId !== shape) {
     if (runtime.shapeGroup) {
@@ -300,10 +277,14 @@ function renderThreeReference(
     runtime.scene.add(runtime.shapeGroup)
   }
 
-  const lightDirection = updateLight(runtime.directionalLight, light)
+  const background = getShapeBackground(shape)
+  runtime.scene.background = new THREE.Color(background)
+  runtime.renderer.setClearColor(background, 1)
+
+  const lightDirection = getLightDirection(light)
   updateShapeLighting(runtime.shapeGroup, lightDirection)
-  runtime.shadowPlane.visible = showShadow
   runtime.renderer.render(runtime.scene, runtime.camera)
+  copyRenderToOutput(runtime, shape)
 }
 
 function createShapeGroup(shape: ShapeId) {
@@ -311,23 +292,11 @@ function createShapeGroup(shape: ShapeId) {
   const geometry = createShapeGeometry(shape)
   const material = createFiveToneMaterial()
   const mesh = new THREE.Mesh(geometry, material)
-  mesh.castShadow = true
-  mesh.receiveShadow = false
   mesh.renderOrder = 1
 
-  const outline = new THREE.Mesh(
-    geometry.clone(),
-    new THREE.MeshBasicMaterial({
-      color: '#000000',
-      side: THREE.BackSide,
-    }),
-  )
-  outline.scale.setScalar(shape === 'sphere' ? 1.035 : 1.025)
-  outline.renderOrder = 0
+  group.add(mesh)
 
-  group.add(outline, mesh)
-
-  if (shape !== 'sphere') {
+  if (shape !== 'sphere' && shape !== 'cone') {
     const edgeThreshold = shape === 'cube' || shape === 'pyramid' ? 1 : 35
     const edgeLines = new THREE.LineSegments(
       new THREE.EdgesGeometry(geometry, edgeThreshold),
@@ -343,19 +312,23 @@ function createShapeGroup(shape: ShapeId) {
     group.rotation.y = Math.PI / 4
   }
 
+  if (shape === 'cone' || shape === 'pyramid') {
+    group.position.y = 0.18
+  }
+
   return group
 }
 
 function createShapeGeometry(shape: ShapeId) {
   switch (shape) {
     case 'cube':
-      return new THREE.BoxGeometry(1.35, 1.35, 1.35)
+      return new THREE.BoxGeometry(CUBE_SIZE, CUBE_SIZE, CUBE_SIZE)
     case 'sphere':
-      return new THREE.SphereGeometry(0.78, 64, 32)
+      return new THREE.SphereGeometry(0.92, 48, 24)
     case 'cylinder':
-      return new THREE.CylinderGeometry(0.72, 0.72, 1.5, 64)
+      return new THREE.CylinderGeometry(0.76, 0.76, 1.72, 48)
     case 'cone':
-      return new THREE.ConeGeometry(0.82, 1.55, 64)
+      return new THREE.ConeGeometry(0.78, 1.82, 48)
     case 'pyramid':
       return createPyramidGeometry()
     default:
@@ -364,8 +337,8 @@ function createShapeGeometry(shape: ShapeId) {
 }
 
 function createPyramidGeometry() {
-  const height = 1.5
-  const halfSize = 0.82
+  const height = PYRAMID_HEIGHT
+  const halfSize = PYRAMID_HALF_SIZE
   const top = height / 2
   const bottom = -height / 2
 
@@ -458,34 +431,30 @@ function createFiveToneMaterial() {
       uniform vec3 lightDirection;
 
       vec3 pickTone(float brightness) {
-        if (brightness < 0.16) return vec3(0.0);
-        if (brightness < 0.36) return vec3(0.25098);
-        if (brightness < 0.58) return vec3(0.49804);
-        if (brightness < 0.82) return vec3(0.74902);
+        if (brightness < 0.24) return vec3(0.0);
+        if (brightness < 0.44) return vec3(0.25098);
+        if (brightness < 0.64) return vec3(0.49804);
+        if (brightness < 0.84) return vec3(0.74902);
         return vec3(1.0);
       }
 
       void main() {
         float diffuse = max(dot(normalize(vWorldNormal), normalize(lightDirection)), 0.0);
-        float brightness = clamp(0.18 + diffuse * 0.82, 0.0, 1.0);
+        float brightness = clamp(0.28 + diffuse * 0.72, 0.0, 1.0);
         gl_FragColor = vec4(pickTone(brightness), 1.0);
       }
     `,
   })
 
   material.polygonOffset = true
-  material.polygonOffsetFactor = 1
-  material.polygonOffsetUnits = 1
+  material.polygonOffsetFactor = 4
+  material.polygonOffsetUnits = 4
 
   return material
 }
 
-function updateLight(light: THREE.DirectionalLight, settings: LightSettings) {
-  light.position.set(settings.x * 3, 2.1 + settings.y * 1.4, 1.6 + settings.depth * 3.1)
-  light.target.position.set(0, 0, 0)
-  light.target.updateMatrixWorld()
-
-  return light.position.clone().normalize()
+function getLightDirection(settings: LightSettings) {
+  return new THREE.Vector3(settings.x, settings.y, settings.depth).normalize()
 }
 
 function updateShapeLighting(shapeGroup: THREE.Group | null, lightDirection: THREE.Vector3) {
@@ -500,13 +469,165 @@ function updateShapeLighting(shapeGroup: THREE.Group | null, lightDirection: THR
   })
 }
 
+function copyRenderToOutput(runtime: ThreeRuntime, shape: ShapeId) {
+  const gl = runtime.renderer.getContext()
+  gl.readPixels(
+    0,
+    0,
+    CANVAS_SIZE,
+    CANVAS_SIZE,
+    gl.RGBA,
+    gl.UNSIGNED_BYTE,
+    runtime.pixelBuffer,
+  )
+
+  const imageData = runtime.outputContext.createImageData(CANVAS_SIZE, CANVAS_SIZE)
+  for (let y = 0; y < CANVAS_SIZE; y += 1) {
+    const sourceRow = (CANVAS_SIZE - 1 - y) * CANVAS_SIZE * 4
+    const targetRow = y * CANVAS_SIZE * 4
+    imageData.data.set(
+      runtime.pixelBuffer.subarray(sourceRow, sourceRow + CANVAS_SIZE * 4),
+      targetRow,
+    )
+  }
+
+  if (shape === 'sphere' || shape === 'cone') {
+    drawSilhouette(imageData.data)
+  }
+
+  drawConstructionLines(runtime, shape, imageData.data)
+  runtime.outputContext.putImageData(imageData, 0, 0)
+}
+
+function drawConstructionLines(runtime: ThreeRuntime, shape: ShapeId, pixels: Uint8ClampedArray) {
+  const group = runtime.shapeGroup
+  if (!group) return
+
+  if (shape === 'cube') {
+    const halfSize = CUBE_SIZE / 2
+    drawProjectedLine(
+      pixels,
+      runtime.camera,
+      group,
+      new THREE.Vector3(-halfSize, halfSize, halfSize),
+      new THREE.Vector3(-halfSize, -halfSize, halfSize),
+    )
+  }
+
+  if (shape === 'pyramid') {
+    drawProjectedLine(
+      pixels,
+      runtime.camera,
+      group,
+      new THREE.Vector3(0, PYRAMID_HEIGHT / 2, 0),
+      new THREE.Vector3(-PYRAMID_HALF_SIZE, -PYRAMID_HEIGHT / 2, PYRAMID_HALF_SIZE),
+    )
+  }
+}
+
+function drawProjectedLine(
+  pixels: Uint8ClampedArray,
+  camera: THREE.Camera,
+  group: THREE.Group,
+  start: THREE.Vector3,
+  end: THREE.Vector3,
+) {
+  group.updateMatrixWorld()
+  const from = projectToPixel(start, camera, group)
+  const to = projectToPixel(end, camera, group)
+  drawPixelLine(pixels, from.x, from.y, to.x, to.y)
+}
+
+function projectToPixel(point: THREE.Vector3, camera: THREE.Camera, group: THREE.Group) {
+  const projected = point.clone().applyMatrix4(group.matrixWorld).project(camera)
+
+  return {
+    x: Math.round((projected.x * 0.5 + 0.5) * (CANVAS_SIZE - 1)),
+    y: Math.round((-projected.y * 0.5 + 0.5) * (CANVAS_SIZE - 1)),
+  }
+}
+
+function drawPixelLine(
+  pixels: Uint8ClampedArray,
+  startX: number,
+  startY: number,
+  endX: number,
+  endY: number,
+) {
+  let x = startX
+  let y = startY
+  const dx = Math.abs(endX - startX)
+  const dy = Math.abs(endY - startY)
+  const stepX = startX < endX ? 1 : -1
+  const stepY = startY < endY ? 1 : -1
+  let error = dx - dy
+
+  while (true) {
+    setBlackPixel(pixels, x, y)
+    if (x === endX && y === endY) break
+
+    const nextError = error * 2
+    if (nextError > -dy) {
+      error -= dy
+      x += stepX
+    }
+    if (nextError < dx) {
+      error += dx
+      y += stepY
+    }
+  }
+}
+
+function setBlackPixel(pixels: Uint8ClampedArray, x: number, y: number) {
+  if (x < 0 || y < 0 || x >= CANVAS_SIZE || y >= CANVAS_SIZE) return
+
+  const pixelIndex = (y * CANVAS_SIZE + x) * 4
+  pixels[pixelIndex] = 0
+  pixels[pixelIndex + 1] = 0
+  pixels[pixelIndex + 2] = 0
+  pixels[pixelIndex + 3] = 255
+}
+
+function drawSilhouette(pixels: Uint8ClampedArray) {
+  const mask = new Uint8Array(CANVAS_SIZE * CANVAS_SIZE)
+
+  for (let index = 0; index < mask.length; index += 1) {
+    const pixelIndex = index * 4
+    const r = pixels[pixelIndex]
+    const g = pixels[pixelIndex + 1]
+    const b = pixels[pixelIndex + 2]
+    const spread = Math.max(r, g, b) - Math.min(r, g, b)
+
+    mask[index] = spread <= 4 ? 1 : 0
+  }
+
+  for (let y = 0; y < CANVAS_SIZE; y += 1) {
+    for (let x = 0; x < CANVAS_SIZE; x += 1) {
+      const index = y * CANVAS_SIZE + x
+      if (!mask[index]) continue
+
+      const touchesBackground =
+        x === 0 ||
+        y === 0 ||
+        x === CANVAS_SIZE - 1 ||
+        y === CANVAS_SIZE - 1 ||
+        !mask[index - 1] ||
+        !mask[index + 1] ||
+        !mask[index - CANVAS_SIZE] ||
+        !mask[index + CANVAS_SIZE]
+
+      if (!touchesBackground) continue
+
+      setBlackPixel(pixels, x, y)
+    }
+  }
+}
+
 function disposeThreeRuntime(runtime: ThreeRuntime) {
   if (runtime.shapeGroup) {
     disposeObject3D(runtime.shapeGroup)
   }
 
-  runtime.shadowPlane.geometry.dispose()
-  runtime.shadowPlane.material.dispose()
   runtime.renderer.dispose()
 }
 
@@ -526,6 +647,10 @@ function disposeObject3D(object: THREE.Object3D) {
 
 function clamp(value: number, min: number, max: number) {
   return Math.min(max, Math.max(min, value))
+}
+
+function getShapeBackground(shape: ShapeId) {
+  return SHAPES.find((item) => item.id === shape)?.background ?? '#dfe9e4'
 }
 
 export default App
