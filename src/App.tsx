@@ -44,30 +44,30 @@ const CUBE_FACES: PolygonFace[] = [
     face: 'cube-top',
     normal: normalize({ x: 0, y: 0.84, z: 0.54 }),
     points: [
-      [56, 20],
-      [84, 36],
-      [56, 52],
-      [28, 36],
+      [56, 18],
+      [84, 32],
+      [56, 46],
+      [28, 32],
     ],
   },
   {
     face: 'cube-left',
     normal: normalize({ x: -0.78, y: -0.05, z: 0.62 }),
     points: [
-      [28, 36],
-      [56, 52],
-      [56, 84],
-      [28, 68],
+      [28, 32],
+      [56, 46],
+      [56, 78],
+      [28, 64],
     ],
   },
   {
     face: 'cube-right',
     normal: normalize({ x: 0.78, y: -0.05, z: 0.62 }),
     points: [
-      [84, 36],
-      [56, 52],
-      [56, 84],
-      [84, 68],
+      [84, 32],
+      [56, 46],
+      [56, 78],
+      [84, 64],
     ],
   },
 ]
@@ -77,18 +77,18 @@ const PYRAMID_FACES: PolygonFace[] = [
     face: 'pyramid-left',
     normal: normalize({ x: -0.64, y: 0.24, z: 0.73 }),
     points: [
-      [56, 18],
-      [24, 66],
-      [56, 84],
+      [56, 8],
+      [24, 72],
+      [56, 88],
     ],
   },
   {
     face: 'pyramid-right',
     normal: normalize({ x: 0.64, y: 0.24, z: 0.73 }),
     points: [
-      [56, 18],
-      [56, 84],
-      [88, 66],
+      [56, 8],
+      [56, 88],
+      [88, 72],
     ],
   },
 ]
@@ -313,10 +313,15 @@ function renderPixelReference(
       if (!sample) continue
 
       const toneIndex = getToneIndex(sample.normal, lightVector)
-      context.fillStyle = isOutlinePixel(samples, x, y) ? TONES[0] : TONES[toneIndex]
+      context.fillStyle =
+        isOutlinePixel(samples, x, y) || isConstructionEdgePixel(shape, samples, x, y)
+          ? TONES[0]
+          : TONES[toneIndex]
       context.fillRect(x, y, 1, 1)
     }
   }
+
+  drawShapeConstructionLines(context, shape)
 }
 
 function sampleShape(shape: ShapeId, x: number, y: number): SurfaceSample | null {
@@ -500,6 +505,89 @@ function drawShadow(context: CanvasRenderingContext2D, shape: ShapeId, lightVect
   }
 }
 
+function drawShapeConstructionLines(context: CanvasRenderingContext2D, shape: ShapeId) {
+  context.fillStyle = TONES[0]
+
+  switch (shape) {
+    case 'cylinder':
+      drawPixelEllipse(context, 56, 30, 28, 10)
+      break
+    case 'cone':
+      drawPixelArc(context, 56, 78, 31, 9, 0, Math.PI)
+      break
+    default:
+      break
+  }
+}
+
+function drawPixelLine(context: CanvasRenderingContext2D, start: Point, end: Point) {
+  let [x0, y0] = start
+  const [x1, y1] = end
+  const dx = Math.abs(x1 - x0)
+  const dy = -Math.abs(y1 - y0)
+  const stepX = x0 < x1 ? 1 : -1
+  const stepY = y0 < y1 ? 1 : -1
+  let error = dx + dy
+
+  while (true) {
+    context.fillRect(x0, y0, 1, 1)
+
+    if (x0 === x1 && y0 === y1) break
+
+    const doubledError = error * 2
+
+    if (doubledError >= dy) {
+      error += dy
+      x0 += stepX
+    }
+
+    if (doubledError <= dx) {
+      error += dx
+      y0 += stepY
+    }
+  }
+}
+
+function drawPixelEllipse(
+  context: CanvasRenderingContext2D,
+  centerX: number,
+  centerY: number,
+  radiusX: number,
+  radiusY: number,
+) {
+  drawPixelArc(context, centerX, centerY, radiusX, radiusY, 0, Math.PI * 2)
+}
+
+function drawPixelArc(
+  context: CanvasRenderingContext2D,
+  centerX: number,
+  centerY: number,
+  radiusX: number,
+  radiusY: number,
+  startAngle: number,
+  endAngle: number,
+) {
+  const steps = Math.max(24, Math.ceil(Math.max(radiusX, radiusY) * Math.abs(endAngle - startAngle)))
+  let previousPoint: Point | null = null
+
+  for (let step = 0; step <= steps; step += 1) {
+    const progress = step / steps
+    const angle = startAngle + (endAngle - startAngle) * progress
+    const point: Point = [
+      Math.round(centerX + Math.cos(angle) * radiusX),
+      Math.round(centerY + Math.sin(angle) * radiusY),
+    ]
+
+    if (previousPoint) {
+      drawPixelLine(context, previousPoint, point)
+    } else {
+      context.fillRect(point[0], point[1], 1, 1)
+    }
+
+    previousPoint = point
+  }
+}
+
 function getToneIndex(normal: Vec3, lightVector: Vec3) {
   const ambient = 0.08
   const diffuse = Math.max(0, dot(normal, lightVector))
@@ -523,6 +611,40 @@ function isOutlinePixel(samples: (SurfaceSample | null)[], x: number, y: number)
     if (nextX < 0 || nextX >= CANVAS_SIZE || nextY < 0 || nextY >= CANVAS_SIZE) return true
 
     return samples[nextY * CANVAS_SIZE + nextX] === null
+  })
+}
+
+function isConstructionEdgePixel(
+  shape: ShapeId,
+  samples: (SurfaceSample | null)[],
+  x: number,
+  y: number,
+) {
+  if (shape !== 'cube' && shape !== 'pyramid') return false
+
+  const sample = samples[y * CANVAS_SIZE + x]
+  if (!sample) return false
+
+  const faceRank: Record<string, number> = {
+    'cube-top': 0,
+    'cube-left': 1,
+    'cube-right': 1,
+    'pyramid-left': 0,
+    'pyramid-right': 1,
+  }
+
+  const neighbors = [
+    [x - 1, y],
+    [x, y - 1],
+  ]
+
+  return neighbors.some(([nextX, nextY]) => {
+    if (nextX < 0 || nextY < 0) return false
+
+    const neighbor = samples[nextY * CANVAS_SIZE + nextX]
+    if (!neighbor || neighbor.face === sample.face) return false
+
+    return faceRank[sample.face] >= faceRank[neighbor.face]
   })
 }
 
